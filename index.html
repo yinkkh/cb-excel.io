@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh‑CN">
+<head>
+<meta charset="UTF‑8">
+<meta name="viewport" content="width=device‑width, initial‑scale=1.0">
+<title>批量合并 Excel 工具 · 纯前端 · 文件不出本机</title>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<style>
+*{box‑sizing:border‑box;font‑family:system‑ui,‑apple‑system,Segoe UI,Roboto,Helvetica,Arial}
+body{max‑width:1040px;margin:24px auto;padding:0 16px}
+.drop‑zone{border:2px dashed #999;border‑radius:10px;padding:36px 16px;text‑align:center;margin‑bottom:16px}
+.drop‑zone.active{border‑color:#2b74d9;background‑color:#f0f6ff}
+.opt‑block{margin:12px 0;padding:12px;border:1px solid #e5e7eb;border‑radius:8px}
+.preview‑wrap{overflow‑x:auto;margin:12px 0;border:1px solid #ccc}
+table{border‑collapse:collapse;width:100%;min‑width:700px}
+th,td{border:1px solid #aaa;padding:6px 10px;text‑align:left}
+th{background:#f3f4f6}
+.btn{padding:9px 16px;margin:4px;border:none;border‑radius:6px;background:#2563eb;color:#fff;cursor:pointer;font‑size:14px}
+.btn:disabled{background:#94a3b8;cursor:not‑allowed}
+.log{background:#f7f7f8;padding:10px;border‑radius:6px;white‑space:pre‑wrap;font‑size:13px;margin:10px 0;max‑height:140px;overflow‑y:auto}
+.file‑list{margin:8px 0;font‑size:13px;color:#333}
+</style>
+</head>
+<body>
+<h2>批量合并 Excel 工具 纯前端 · 文件不出本机</h2>
+<p>@KKH MAIL:13924112982@139.com</p>
+<p>支持 .xlsx / .xls / .csv，多选或拖拽上传；按表头对齐纵向拼接，预览后一键下载合并结果。</p>
+
+<div class="drop‑zone" id="dropZone">
+点击选择文件，或把多个 Excel 拖到这里<br>
+<input type="file" id="fileInput" multiple accept=".xlsx,.xls,.csv" style="margin‑top:10px">
+<div class="file‑list" id="fileList">尚未上传文件</div>
+</div>
+
+<div class="opt‑block">
+<div>增加“来源文件”列对齐方式：</div>
+<label><input type="radio" name="mergeMode" value="byHeader" checked> 按表头对齐（推荐）</label>
+&nbsp;&nbsp;
+<label><input type="radio" name="mergeMode" value="byIndex"> 按列位置顺序拼接</label>
+<br><br>
+<label><input type="checkbox" id="skipEachHeader" checked> 从第 2 行开始追加（跳过各文件表头）</label>
+</div>
+
+<div>
+<button class="btn" id="clearBtn">清空</button>
+<button class="btn" id="previewBtn">开始合并并预览</button>
+<button class="btn" id="downloadBtn" disabled>下载合并结果 .xlsx</button>
+</div>
+
+<div class="log" id="logBox"></div>
+<div class="preview‑wrap" id="previewWrap"></div>
+
+<script>
+const dropZone = document.getElementById('dropZone');
+const fileInput = document.getElementById('fileInput');
+const fileListEl = document.getElementById('fileList');
+const clearBtn = document.getElementById('clearBtn');
+const previewBtn = document.getElementById('previewBtn');
+const downloadBtn = document.getElementById('downloadBtn');
+const logBox = document.getElementById('logBox');
+const previewWrap = document.getElementById('previewWrap');
+const skipEachHeaderCb = document.getElementById('skipEachHeader');
+
+let files = [];
+let mergedAoA = null;
+
+function log(s){ logBox.textContent += s + "\n"; logBox.scrollTop = logBox.scrollHeight; }
+
+// 拖拽
+dropZone.addEventListener('dragover',e=>{e.preventDefault();dropZone.classList.add('active')});
+dropZone.addEventListener('dragleave',()=>dropZone.classList.remove('active'));
+dropZone.addEventListener('drop',async e=>{
+  e.preventDefault();dropZone.classList.remove('active');
+  addFiles(Array.from(e.dataTransfer.files));
+});
+fileInput.onchange = ()=> addFiles(Array.from(fileInput.files));
+
+function addFiles(fs){
+  for(const f of fs){
+    if(!/\.(xlsx|xls|csv)$/i.test(f.name)){
+      log(`跳过非表格文件：${f.name}`);continue;
+    }
+    files.push(f);
+  }
+  renderFileList();
+}
+
+function renderFileList(){
+  if(files.length===0){ fileListEl.textContent="尚未上传文件";return; }
+  fileListEl.textContent = "已选："+files.map(f=>f.name).join("； ");
+}
+
+clearBtn.onclick = ()=>{
+  files = [];mergedAoA=null;
+  fileInput.value="";
+  renderFileList();
+  logBox.textContent="";
+  previewWrap.innerHTML="";
+  downloadBtn.disabled=true;
+};
+
+// 合并预览
+previewBtn.onclick = async ()=>{
+  if(files.length<2){ log("⚠️至少选择2个表格文件");return; }
+  const mode = document.querySelector('input[name="mergeMode"]:checked').value;
+  const skipEachHeader = skipEachHeaderCb.checked;
+  log("▶开始合并……模式："+(mode==="byHeader"?"按表头对齐":"按列位置拼接")+"，跳过各文件表头："+skipEachHeader);
+
+  let resultRows = [];
+  let globalHeaders = null;
+
+  for(const file of files){
+    log(`读取：${file.name}`);
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf,{type:'array'});
+    const sheetName = wb.SheetNames[0];
+    const sheet = wb.Sheets[sheetName];
+    const jsonAoA = XLSX.utils.sheet_to_json(sheet,{header:1});
+    if(jsonAoA.length===0){ log(`[${file.name}] 空表跳过`); continue; }
+
+    if(mode === "byHeader"){
+      // 按表头对齐模式
+      const fileHeaders = jsonAoA[0].map(h=>String(h??"").trim());
+      if(!globalHeaders){
+        globalHeaders = [...fileHeaders, "来源文件"];
+        resultRows.push(globalHeaders);
+      }
+      const headerIndexMap = {};
+      globalHeaders.forEach((h,idx)=>{headerIndexMap[h]=idx;});
+      const fileHeaderMap = {};
+      fileHeaders.forEach((h,i)=>{fileHeaderMap[h]=i;});
+
+      const startRow = skipEachHeader ? 1 : 0;
+      for(let r=startRow; r<jsonAoA.length; r++){
+        const outRow = Array(globalHeaders.length).fill(null);
+        for(const h of fileHeaders){
+          const gi = headerIndexMap[h];
+          const fi = fileHeaderMap[h];
+          outRow[gi] = jsonAoA[r][fi];
+        }
+        outRow[headerIndexMap["来源文件"]] = file.name;
+        resultRows.push(outRow);
+      }
+    }else{
+      // 按列位置顺序拼接
+      if(!globalHeaders){
+        const firstHeader = jsonAoA[0].slice();
+        globalHeaders = [...firstHeader, "来源文件"];
+        resultRows.push(globalHeaders);
+      }
+      const startRow = skipEachHeader ? 1 : 0;
+      for(let r=startRow; r<jsonAoA.length; r++){
+        const srcRow = jsonAoA[r];
+        const outRow = [...srcRow];
+        outRow.push(file.name);
+        resultRows.push(outRow);
+      }
+    }
+  }
+  mergedAoA = resultRows;
+  log(`✅合并完成，总行数：${mergedAoA.length}`);
+  renderPreview(mergedAoA);
+  downloadBtn.disabled=false;
+};
+
+// 渲染预览表格
+function renderPreview(aoa){
+  let html="<table>";
+  aoa.forEach((row,ri)=>{
+    html+="<tr>";
+    row.forEach(cell=>{
+      const tag = ri===0 ? "th":"td";
+      html+=`<${tag}>${(cell??"")}</${tag}>`;
+    });
+    html+="</tr>";
+  });
+  html+="</table>";
+  previewWrap.innerHTML=html;
+}
+
+// 下载
+downloadBtn.onclick = ()=>{
+  if(!mergedAoA) return;
+  const ws = XLSX.utils.aoa_to_sheet(mergedAoA);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb,ws,"merged");
+  XLSX.writeFile(wb,"merged_result.xlsx");
+  log("📥已触发下载 merged_result.xlsx");
+};
+</script>
+</body>
+</html>
